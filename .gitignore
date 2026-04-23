@@ -18,3 +18,4 @@ wheels/
 .task_outputs/
 .tasks/
 .teams/
+.team/
