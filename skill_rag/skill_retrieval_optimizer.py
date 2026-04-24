@@ -65,7 +65,7 @@ class SkillRetrievalOptimizer:
         try:
             vector_docs = self.vector_retriever.invoke(query)
         except Exception as e:
-            logger.warning(f"向量检索失败: {e}")
+            logger.warning(f"向量检索失败: {str(e)}")
             vector_docs = []
 
         try:

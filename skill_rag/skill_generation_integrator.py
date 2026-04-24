@@ -11,6 +11,7 @@ from langchain_community.chat_models.moonshot import MoonshotChat
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
+from anthropic import Anthropic
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 class SkillGenerationIntegrator:
     """技能生成集成模块"""
 
-    def __init__(self, model_name: str = "kimi-k2-0711-preview", temperature: float = 0.1, max_tokens: int = 2048):
+    def __init__(self, model_name: str = "kimi-k2-0711-preview", temperature: float = 1, max_tokens: int = 2048):
         """
         初始化技能生成集成模块
 

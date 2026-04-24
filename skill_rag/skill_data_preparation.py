@@ -428,7 +428,7 @@ class SkillDataPreparation:
         Returns:
             分块后的文档列表
         """
-        from langchain.text_splitter import RecursiveCharacterTextSplitter
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
 
         if not self.documents:
             self.create_documents_from_skills()

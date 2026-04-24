@@ -333,7 +333,7 @@ def quick_demo():
 
 if __name__ == "__main__":
     # 运行完整测试
-    # test_all_modules()
+    test_all_modules()
 
     # 或者运行快速演示
-    quick_demo()
+    # quick_demo()

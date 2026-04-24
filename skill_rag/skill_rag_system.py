@@ -38,9 +38,9 @@ class SkillRAGSystem:
         if not Path(self.config.skills_path).exists():
             raise FileNotFoundError(f"技能路径不存在: {self.config.skills_path}")
 
-        # 检查API密钥
-        if not os.getenv("MOONSHOT_API_KEY"):
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
+        # # 检查API密钥
+        # if not os.getenv("MOONSHOT_API_KEY"):
+        #     raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
 
     def initialize_system(self):
         """初始化所有模块"""
@@ -162,28 +162,28 @@ class SkillRAGSystem:
         filters = filters or {}
 
         try:
-            # 1. 查询路由
-            route_type = self.generation_module.query_router(query)
-            logger.info(f"🎯 查询类型: {route_type}")
+            # # 1. 查询路由
+            # route_type = self.generation_module.query_router(query)
+            # logger.info(f"🎯 查询类型: {route_type}")
 
-            # 2. 智能查询重写
-            logger.info("🤖 智能分析查询...")
-            rewritten_query = self.generation_module.query_rewrite(query)
+            # # 2. 智能查询重写
+            # logger.info("🤖 智能分析查询...")
+            # rewritten_query = self.generation_module.query_rewrite(query)
 
-            # 3. 提取元数据过滤条件
-            extracted_filters = self.generation_module.extract_filters_from_query(query)
-            if extracted_filters:
-                logger.info(f"🔍 提取到过滤条件: {extracted_filters}")
-                filters.update(extracted_filters)
+            # # 3. 提取元数据过滤条件
+            # extracted_filters = self.generation_module.extract_filters_from_query(query)
+            # if extracted_filters:
+            #     logger.info(f"🔍 提取到过滤条件: {extracted_filters}")
+            #     filters.update(extracted_filters)
 
             # 4. 执行搜索
             logger.info(f"🔍 执行{search_type}搜索...")
             if search_type == "semantic":
-                results = self.retrieval_module.semantic_search(rewritten_query, top_k, filters)
+                results = self.retrieval_module.semantic_search(query, top_k, filters)
             elif search_type == "keyword":
-                results = self.retrieval_module.keyword_search(rewritten_query, top_k, filters)
+                results = self.retrieval_module.keyword_search(query, top_k, filters)
             else:  # hybrid
-                results = self.retrieval_module.hybrid_search(rewritten_query, top_k, filters)
+                results = self.retrieval_module.hybrid_search(query, top_k, filters)
 
             # 5. 显示搜索结果
             if results:

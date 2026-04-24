@@ -382,7 +382,7 @@ if __name__ == "__main__":
 
         # 测试技能搜索
         print("\n🔍 测试技能搜索...")
-        skills = retriever.find_relevant_skills("代码审查", top_k=3)
+        skills = retriever.find_relevant_skills("agent", top_k=3)
         if skills:
             print(f"找到 {len(skills)} 个相关技能:")
             for skill in skills:
@@ -390,7 +390,7 @@ if __name__ == "__main__":
 
         # 测试任务推荐
         print("\n🎯 测试任务推荐...")
-        task_desc = "我需要一个工具来帮助我进行代码质量检查"
+        task_desc = "I need a tool to help me with code quality checking"
         recommendation = retriever.recommend_skill_for_task(task_desc)
         print(recommendation[:500] + "..." if len(recommendation) > 500 else recommendation)
 

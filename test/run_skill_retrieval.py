@@ -80,14 +80,14 @@ version: 1.0.0
         skill_folders = [d.name for d in skills_dir.iterdir() if d.is_dir()]
         print(f"✅ 技能目录已存在，包含 {len(skill_folders)} 个技能: {skill_folders}")
 
-    # 检查API密钥
-    if not os.getenv("MOONSHOT_API_KEY"):
-        print("⚠️  MOONSHOT_API_KEY 环境变量未设置")
-        print("💡 请设置: export MOONSHOT_API_KEY=your_api_key_here")
-        print("   或修改代码使用其他LLM提供商")
-        return False
+    # # 检查API密钥
+    # if not os.getenv("MOONSHOT_API_KEY"):
+    #     print("⚠️  MOONSHOT_API_KEY 环境变量未设置")
+    #     print("💡 请设置: export MOONSHOT_API_KEY=your_api_key_here")
+    #     print("   或修改代码使用其他LLM提供商")
+    #     return False
 
-    print("✅ API密钥已设置")
+    # print("✅ API密钥已设置")
     return True
 
 

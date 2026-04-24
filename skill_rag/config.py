@@ -11,19 +11,19 @@ class SkillRAGConfig:
 
     # 路径配置
     skills_path: str = "skills"
-    index_save_path: str = "./skill_vector_index"
-    metadata_save_path: str = "./skill_metadata.json"
+    index_save_path: str = "./skills/.cache/index"
+    metadata_save_path: str = "./skills/.cache/metadata.json"
 
     # 模型配置
-    embedding_model: str = "BAAI/bge-small-zh-v1.5"
-    llm_model: str = "kimi-k2-0711-preview"
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    llm_model: str = "kimi-k2.5"
 
     # 检索配置
     top_k: int = 5
     rerank_k: int = 3
 
     # 生成配置
-    temperature: float = 0.1
+    temperature: float = 1
     max_tokens: int = 2048
 
     # 技能元数据配置

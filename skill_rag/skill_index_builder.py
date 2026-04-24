@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 class SkillIndexBuilder:
     """技能索引构建模块"""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-zh-v1.5", index_save_path: str = "./skill_vector_index"):
+    def __init__(self, model_name: str = "BAAI/bge-small-zh-v1.5", index_save_path: str = "./skills/vector_index"):
         """
         初始化技能索引构建模块
 
