@@ -1,14 +1,17 @@
 """
 技能数据准备模块 - 负责技能文档的加载、解析和预处理
+支持父子索引和Markdown结构感知分块
 """
 
 import json
 import logging
 import hashlib
 import yaml
+import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
+from langchain_text_splitters import MarkdownHeaderTextSplitter
 from langchain_core.documents import Document
 
 logger = logging.getLogger(__name__)
@@ -57,7 +60,7 @@ class SkillMetadata:
 
 
 class SkillDataPreparation:
-    """技能数据准备模块"""
+    """技能数据准备模块，支持父子索引和Markdown结构感知分块"""
 
     def __init__(self, skills_path: str = "skills"):
         """
@@ -68,9 +71,10 @@ class SkillDataPreparation:
         """
         self.skills_path = Path(skills_path)
         self.skills: List[SkillMetadata] = []
-        self.documents: List[Document] = []
-        self.chunks: List[Document] = []
+        self.documents: List[Document] = []  # 父文档（完整技能）
+        self.chunks: List[Document] = []     # 子文档（按标题分割的小块）
         self.skill_name_to_id: Dict[str, str] = {}
+        self.parent_child_map: Dict[str, str] = {}  # 子块ID -> 父文档ID的映射
 
     def discover_skills(self) -> List[str]:
         """
@@ -302,8 +306,9 @@ class SkillDataPreparation:
             skill_path = self.skills_path / skill.skill_name
             skill_content = self._get_skill_full_content(skill_path)
 
-            # 创建文档
-            doc_id = self.skill_name_to_id.get(skill.skill_name, hashlib.md5(skill.skill_name.encode('utf-8')).hexdigest())
+            # 为每个父文档分配确定性的唯一ID（基于技能名称）
+            parent_id = hashlib.md5(skill.skill_name.encode('utf-8')).hexdigest()
+            self.skill_name_to_id[skill.skill_name] = parent_id
 
             # 构建文档内容
             doc_content = f"""# {skill.skill_name}
@@ -341,7 +346,7 @@ class SkillDataPreparation:
 
             # 创建元数据
             metadata = {
-                "skill_id": doc_id,
+                "skill_id": parent_id,
                 "skill_name": skill.skill_name,
                 "skill_type": skill.skill_type,
                 "description": skill.description,
@@ -353,7 +358,8 @@ class SkillDataPreparation:
                 "dependencies": skill.dependencies,
                 "keywords": skill.keywords,
                 "source": str(skill_path / "SKILL.md"),
-                "doc_type": "skill"
+                "parent_id": parent_id,  # 父文档ID
+                "doc_type": "parent"     # 标记为父文档
             }
 
             doc = Document(
@@ -369,96 +375,172 @@ class SkillDataPreparation:
 
     def _get_skill_full_content(self, skill_path: Path) -> str:
         """
-        获取技能文件夹中的所有相关内容
+        获取技能文件夹中的SKILL.md文件内容
 
         Args:
             skill_path: 技能文件夹路径
 
         Returns:
-            技能完整内容
+            SKILL.md文件内容
         """
-        content_parts = []
-
-        # 读取SKILL.md
         skill_md_file = skill_path / "SKILL.md"
-        if skill_md_file.exists():
-            try:
-                content_parts.append(skill_md_file.read_text(encoding='utf-8'))
-            except Exception as e:
-                logger.warning(f"读取SKILL.md失败: {skill_md_file} - {e}")
+        if not skill_md_file.exists():
+            logger.warning(f"SKILL.md文件不存在: {skill_md_file}")
+            return ""
 
-        # 读取README.md
-        readme_file = skill_path / "README.md"
-        if readme_file.exists():
-            try:
-                content_parts.append(readme_file.read_text(encoding='utf-8'))
-            except Exception as e:
-                logger.warning(f"读取README.md失败: {readme_file} - {e}")
+        try:
+            content = skill_md_file.read_text(encoding='utf-8')
+            return content
+        except Exception as e:
+            logger.error(f"读取SKILL.md失败: {skill_md_file} - {e}")
+            return ""
 
-        # 读取scripts文件夹中的内容
-        scripts_dir = skill_path / "scripts"
-        if scripts_dir.exists() and scripts_dir.is_dir():
-            for script_file in scripts_dir.glob("*.py"):
-                try:
-                    script_content = script_file.read_text(encoding='utf-8')
-                    content_parts.append(f"### {script_file.name}\n```python\n{script_content}\n```")
-                except Exception as e:
-                    logger.warning(f"读取脚本文件失败: {script_file} - {e}")
-
-        # 读取references文件夹中的内容
-        refs_dir = skill_path / "references"
-        if refs_dir.exists() and refs_dir.is_dir():
-            for ref_file in refs_dir.glob("*.md"):
-                try:
-                    ref_content = ref_file.read_text(encoding='utf-8')
-                    content_parts.append(f"### {ref_file.name}\n{ref_content}")
-                except Exception as e:
-                    logger.warning(f"读取参考文件失败: {ref_file} - {e}")
-
-        return "\n\n".join(content_parts)
-
-    def chunk_documents(self, chunk_size: int = 500, chunk_overlap: int = 50) -> List[Document]:
+    def chunk_documents(self) -> List[Document]:
         """
-        对技能文档进行分块
-
-        Args:
-            chunk_size: 块大小
-            chunk_overlap: 块重叠大小
+        Markdown结构感知分块
 
         Returns:
             分块后的文档列表
         """
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        logger.info("正在进行Markdown结构感知分块...")
 
         if not self.documents:
             self.create_documents_from_skills()
 
-        # 使用递归字符分割器
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            length_function=len,
-            separators=["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""]
+        # 使用Markdown标题分割器
+        chunks = self._markdown_header_split()
+
+        # 为每个chunk添加基础元数据
+        for i, chunk in enumerate(chunks):
+            if 'chunk_id' not in chunk.metadata:
+                # 如果没有chunk_id（比如分割失败的情况），则生成一个
+                chunk.metadata['chunk_id'] = str(uuid.uuid4())
+            chunk.metadata['batch_index'] = i  # 在当前批次中的索引
+            chunk.metadata['chunk_size'] = len(chunk.page_content)
+
+        self.chunks = chunks
+        logger.info(f"Markdown分块完成，共生成 {len(chunks)} 个chunk")
+        return chunks
+
+    def _markdown_header_split(self) -> List[Document]:
+        """
+        使用Markdown标题分割器进行结构化分割
+
+        Returns:
+            按标题结构分割的文档列表
+        """
+        # 定义要分割的标题层级
+        headers_to_split_on = [
+            ("#", "主标题"),      # 技能名称
+            ("##", "二级标题"),   # 技能类型、描述、类别等
+            ("###", "三级标题")   # 详细内容、脚本、参考资料等
+        ]
+
+        # 创建Markdown分割器
+        markdown_splitter = MarkdownHeaderTextSplitter(
+            headers_to_split_on=headers_to_split_on,
+            strip_headers=False  # 保留标题，便于理解上下文
         )
 
         all_chunks = []
+
         for doc in self.documents:
-            chunks = text_splitter.split_documents([doc])
+            try:
+                # 检查文档内容是否包含Markdown标题
+                content_preview = doc.page_content[:200]
+                has_headers = any(line.strip().startswith('#') for line in content_preview.split('\n'))
 
-            # 为每个块添加元数据
-            for i, chunk in enumerate(chunks):
-                chunk.metadata.update({
-                    "chunk_id": f"{doc.metadata['skill_id']}_{i}",
-                    "parent_id": doc.metadata['skill_id'],
-                    "chunk_index": i,
-                    "chunk_size": len(chunk.page_content)
-                })
+                if not has_headers:
+                    logger.warning(f"文档 {doc.metadata.get('skill_name', '未知')} 内容中没有发现Markdown标题")
+                    logger.debug(f"内容预览: {content_preview}")
 
-            all_chunks.extend(chunks)
+                # 对每个文档进行Markdown分割
+                md_chunks = markdown_splitter.split_text(doc.page_content)
 
-        self.chunks = all_chunks
-        logger.info(f"文档分块完成，共生成 {len(all_chunks)} 个块")
+                logger.debug(f"文档 {doc.metadata.get('skill_name', '未知')} 分割成 {len(md_chunks)} 个chunk")
+
+                # 如果没有分割成功，说明文档可能没有标题结构
+                if len(md_chunks) <= 1:
+                    logger.warning(f"文档 {doc.metadata.get('skill_name', '未知')} 未能按标题分割，可能缺少标题结构")
+
+                # 为每个子块建立与父文档的关系
+                parent_id = doc.metadata["parent_id"]
+
+                for i, chunk in enumerate(md_chunks):
+                    # 为子块分配唯一ID
+                    child_id = str(uuid.uuid4())
+
+                    # 合并原文档元数据和新的标题元数据
+                    chunk.metadata.update(doc.metadata)
+                    chunk.metadata.update({
+                        "chunk_id": child_id,
+                        "parent_id": parent_id,
+                        "doc_type": "child",  # 标记为子文档
+                        "chunk_index": i      # 在父文档中的位置
+                    })
+
+                    # 建立父子映射关系
+                    self.parent_child_map[child_id] = parent_id
+
+                all_chunks.extend(md_chunks)
+
+            except Exception as e:
+                logger.warning(f"文档 {doc.metadata.get('source', '未知')} Markdown分割失败: {e}")
+                # 如果Markdown分割失败，将整个文档作为一个chunk
+                all_chunks.append(doc)
+
+        logger.info(f"Markdown结构分割完成，生成 {len(all_chunks)} 个结构化块")
         return all_chunks
+
+    def get_parent_documents(self, child_chunks: List[Document]) -> List[Document]:
+        """
+        根据子块获取对应的父文档（智能去重）
+
+        Args:
+            child_chunks: 检索到的子块列表
+
+        Returns:
+            对应的父文档列表（去重，按相关性排序）
+        """
+        # 统计每个父文档被匹配的次数（相关性指标）
+        parent_relevance = {}
+        parent_docs_map = {}
+
+        # 收集所有相关的父文档ID和相关性分数
+        for chunk in child_chunks:
+            parent_id = chunk.metadata.get("parent_id")
+            if parent_id:
+                # 增加相关性计数
+                parent_relevance[parent_id] = parent_relevance.get(parent_id, 0) + 1
+
+                # 缓存父文档（避免重复查找）
+                if parent_id not in parent_docs_map:
+                    for doc in self.documents:
+                        if doc.metadata.get("parent_id") == parent_id:
+                            parent_docs_map[parent_id] = doc
+                            break
+
+        # 按相关性排序（匹配次数多的排在前面）
+        sorted_parent_ids = sorted(parent_relevance.keys(),
+                                 key=lambda x: parent_relevance[x],
+                                 reverse=True)
+
+        # 构建去重后的父文档列表
+        parent_docs = []
+        for parent_id in sorted_parent_ids:
+            if parent_id in parent_docs_map:
+                parent_docs.append(parent_docs_map[parent_id])
+
+        # 收集父文档名称和相关性信息用于日志
+        parent_info = []
+        for doc in parent_docs:
+            skill_name = doc.metadata.get('skill_name', '未知技能')
+            parent_id = doc.metadata.get('parent_id')
+            relevance_count = parent_relevance.get(parent_id, 0)
+            parent_info.append(f"{skill_name}({relevance_count}块)")
+
+        logger.info(f"从 {len(child_chunks)} 个子块中找到 {len(parent_docs)} 个去重父文档: {', '.join(parent_info)}")
+        return parent_docs
 
     def get_skill_by_name(self, skill_name: str) -> Optional[SkillMetadata]:
         """
@@ -513,10 +595,12 @@ class SkillDataPreparation:
             'total_skills': len(self.skills),
             'total_documents': len(self.documents),
             'total_chunks': len(self.chunks),
+            'parent_child_mappings': len(self.parent_child_map),
             'skill_types': {},
             'complexity_levels': {},
             'categories': {},
-            'avg_chunk_size': 0
+            'avg_chunk_size': 0,
+            'parent_doc_stats': {}
         }
 
         # 统计技能类型
@@ -538,6 +622,22 @@ class SkillDataPreparation:
         if self.chunks:
             total_size = sum(chunk.metadata.get('chunk_size', 0) for chunk in self.chunks)
             stats['avg_chunk_size'] = total_size / len(self.chunks)
+
+        # 统计父子文档关系
+        if self.parent_child_map:
+            parent_to_children = {}
+            for child_id, parent_id in self.parent_child_map.items():
+                if parent_id not in parent_to_children:
+                    parent_to_children[parent_id] = 0
+                parent_to_children[parent_id] += 1
+
+            stats['parent_doc_stats'] = {
+                'total_parents': len(parent_to_children),
+                'total_children': len(self.parent_child_map),
+                'avg_children_per_parent': len(self.parent_child_map) / len(parent_to_children) if parent_to_children else 0,
+                'max_children_per_parent': max(parent_to_children.values()) if parent_to_children else 0,
+                'min_children_per_parent': min(parent_to_children.values()) if parent_to_children else 0
+            }
 
         return stats
 
