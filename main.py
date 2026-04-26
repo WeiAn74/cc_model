@@ -49,16 +49,13 @@ from queue import Queue
 from anthropic import Anthropic
 from dotenv import load_dotenv
 
-# 导入skill_rag模块
+# 导入技能管理器模块
 try:
-    from skill_rag.skill_data_preparation import SkillDataPreparation
-    from skill_rag.skill_index_builder import SkillIndexBuilder
-    from skill_rag.skill_retrieval_optimizer import SkillRetrievalOptimizer
-    from skill_rag.config import SkillRAGConfig, DEFAULT_CONFIG
-    SKILL_RAG_AVAILABLE = True
+    from skill_rag.skill_manager import SkillManager
+    SKILL_MANAGER_AVAILABLE = True
 except ImportError as e:
-    print(f"Warning: Could not import skill_rag modules: {e}")
-    SKILL_RAG_AVAILABLE = False
+    print(f"Warning: Could not import skill_manager module: {e}")
+    SKILL_MANAGER_AVAILABLE = False
 
 load_dotenv(override=True)
 if os.getenv("ANTHROPIC_BASE_URL"):
@@ -128,236 +125,6 @@ def run_edit(path: str, old_text: str, new_text: str) -> str:
         return f"Edited {path}"
     except Exception as e:
         return f"Error: {e}"
-
-
-# === SECTION: skill_retrieval (skills检索) ===
-class SkillRetrievalManager:
-    """技能检索管理器"""
-
-    def __init__(self, skills_path: str = "skills", index_save_path: str = "./skills/.cache/index"):
-        """初始化技能检索管理器"""
-        if not SKILL_RAG_AVAILABLE:
-            print("Warning: skill_rag modules not available")
-            self.available = False
-            return
-
-        self.available = True
-        self.skills_path = skills_path
-        self.index_save_path = index_save_path
-
-        # 初始化技能数据准备
-        self.data_prep = SkillDataPreparation(skills_path)
-
-        # 初始化技能索引构建器
-        self.index_builder = SkillIndexBuilder(
-            model_name=DEFAULT_CONFIG.embedding_model,
-            index_save_path=index_save_path
-        )
-
-        # 尝试加载现有索引或构建新索引
-        self.vectorstore = None
-        self.retrieval_optimizer = None
-        self.skills_loaded = False
-
-    def load_or_build_index(self) -> str:
-        """加载或构建技能索引"""
-        if not self.available:
-            return "技能检索模块不可用"
-
-        try:
-            # 加载技能数据
-            print("正在加载技能数据...")
-            self.data_prep.load_skills()
-            documents = self.data_prep.create_documents_from_skills()
-            chunks = self.data_prep.chunk_documents()
-
-            # 尝试加载现有索引
-            print("正在加载技能索引...")
-            self.vectorstore = self.index_builder.load_index()
-
-            # 如果没有索引，构建新索引
-            if self.vectorstore is None:
-                print("未找到现有索引，构建新索引...")
-                self.vectorstore = self.index_builder.build_vector_index(chunks)
-                self.index_builder.save_index()
-
-            # 初始化检索优化器
-            self.retrieval_optimizer = SkillRetrievalOptimizer(
-                vectorstore=self.vectorstore,
-                chunks=chunks
-            )
-
-            self.skills_loaded = True
-
-            stats = self.data_prep.get_statistics()
-            return f"技能索引加载/构建完成。共加载 {stats.get('total_skills', 0)} 个技能，生成 {stats.get('total_chunks', 0)} 个文档块。"
-
-        except Exception as e:
-            return f"技能索引加载/构建失败: {str(e)}"
-
-    def search_skills(self, query: str, top_k: int = 3, search_type: str = "hybrid") -> str:
-        """搜索相关技能"""
-        if not self.available:
-            return "技能检索模块不可用"
-
-        if not self.skills_loaded:
-            return "请先加载技能索引（使用 'load_or_build_index'）"
-
-        try:
-            results = []
-
-            # 根据搜索类型调用不同的检索方法
-            if search_type == "semantic":
-                docs = self.retrieval_optimizer.semantic_search(query, top_k=top_k)
-            elif search_type == "keyword":
-                docs = self.retrieval_optimizer.keyword_search(query, top_k=top_k)
-            else:  # hybrid (default)
-                docs = self.retrieval_optimizer.hybrid_search(query, top_k=top_k)
-
-            if not docs:
-                return "未找到相关技能。"
-
-            # 格式化搜索结果
-            for i, doc in enumerate(docs, 1):
-                metadata = doc.metadata
-                skill_name = metadata.get("skill_name", "Unknown")
-                description = metadata.get("description", "No description")
-                skill_type = metadata.get("skill_type", "Unknown")
-                complexity = metadata.get("complexity", "medium")
-                tags = ", ".join(metadata.get("tags", []))
-
-                score = metadata.get("rrf_score", metadata.get("fusion_score", 0))
-                score_str = f" (score: {score:.3f})" if score > 0 else ""
-
-                results.append(f"{i}. [{skill_type}] {skill_name}{score_str}")
-                results.append(f"   描述: {description[:100]}..." if len(description) > 100 else f"   描述: {description}")
-                results.append(f"   复杂度: {complexity}, 标签: {tags}")
-                results.append(f"   元数据: skill_id={metadata.get('skill_id', 'N/A')}")
-                results.append("")
-
-            return "\n".join(results)
-
-        except Exception as e:
-            return f"技能搜索失败: {str(e)}"
-
-    def search_by_type(self, skill_type: str, query: str = "", top_k: int = 5) -> str:
-        """按技能类型搜索"""
-        if not self.available:
-            return "技能检索模块不可用"
-
-        if not self.skills_loaded:
-            return "请先加载技能索引（使用 'load_or_build_index'）"
-
-        try:
-            docs = self.retrieval_optimizer.search_by_type(skill_type, query, top_k)
-
-            if not docs:
-                return f"未找到类型为 '{skill_type}' 的技能。"
-
-            results = [f"类型为 '{skill_type}' 的技能 (共 {len(docs)} 个):"]
-            for i, doc in enumerate(docs, 1):
-                metadata = doc.metadata
-                skill_name = metadata.get("skill_name", "Unknown")
-                description = metadata.get("description", "No description")
-
-                results.append(f"{i}. {skill_name}")
-                results.append(f"   描述: {description[:80]}..." if len(description) > 80 else f"   描述: {description}")
-                results.append("")
-
-            return "\n".join(results)
-
-        except Exception as e:
-            return f"按类型搜索失败: {str(e)}"
-
-    def get_skill_info(self, skill_name: str) -> str:
-        """获取技能详细信息"""
-        if not self.available:
-            return "技能检索模块不可用"
-
-        if not self.skills_loaded:
-            return "请先加载技能索引（使用 'load_or_build_index'）"
-
-        try:
-            skill = self.data_prep.get_skill_by_name(skill_name)
-            if not skill:
-                return f"未找到技能 '{skill_name}'。"
-
-            # 构建技能信息
-            info = [
-                f"技能名称: {skill.skill_name}",
-                f"技能类型: {skill.skill_type}",
-                f"描述: {skill.description}",
-                f"类别: {skill.category}",
-                f"标签: {', '.join(skill.tags) if skill.tags else '无'}",
-                f"复杂度: {skill.complexity}",
-                f"作者: {skill.author if skill.author else '未知'}",
-                f"版本: {skill.version}",
-                f"依赖项: {', '.join(skill.dependencies) if skill.dependencies else '无'}"
-            ]
-
-            return "\n".join(info)
-
-        except Exception as e:
-            return f"获取技能信息失败: {str(e)}"
-
-    def get_stats(self) -> str:
-        """获取技能统计信息"""
-        if not self.available:
-            return "技能检索模块不可用"
-
-        if not self.skills_loaded:
-            return "技能索引未加载"
-
-        try:
-            # 获取数据统计
-            data_stats = self.data_prep.get_statistics()
-
-            # 获取索引统计
-            index_stats = self.index_builder.get_index_stats()
-
-            # 获取检索统计
-            if self.retrieval_optimizer:
-                retrieval_stats = self.retrieval_optimizer.get_search_stats()
-            else:
-                retrieval_stats = {"retrieval_optimizer": "未初始化"}
-
-            # 格式化统计信息
-            stats = [
-                "=== 技能检索统计 ===",
-                f"技能加载状态: {'已加载' if self.skills_loaded else '未加载'}",
-                "",
-                "数据统计:",
-                f"  技能总数: {data_stats.get('total_skills', 0)}",
-                f"  文档总数: {data_stats.get('total_documents', 0)}",
-                f"  文档块数: {data_stats.get('total_chunks', 0)}",
-                f"  平均块大小: {data_stats.get('avg_chunk_size', 0):.1f} 字符"
-            ]
-
-            # 技能类型分布
-            if 'skill_types' in data_stats and data_stats['skill_types']:
-                stats.append("  技能类型分布:")
-                for skill_type, count in data_stats['skill_types'].items():
-                    stats.append(f"    - {skill_type}: {count}")
-
-            # 索引统计
-            stats.append("")
-            stats.append("索引统计:")
-            stats.append(f"  索引状态: {index_stats.get('status', 'unknown')}")
-            if 'total_vectors' in index_stats:
-                stats.append(f"  向量总数: {index_stats.get('total_vectors', 0)}")
-            stats.append(f"  索引路径: {index_stats.get('index_path', 'N/A')}")
-
-            # 检索器统计
-            stats.append("")
-            stats.append("检索器统计:")
-            if self.retrieval_optimizer:
-                stats.append(f"  向量检索器: {'已配置' if retrieval_stats.get('vector_retriever_configured', False) else '未配置'}")
-                stats.append(f"  BM25检索器: {'已配置' if retrieval_stats.get('bm25_retriever_configured', False) else '未配置'}")
-
-            return "\n".join(stats)
-
-        except Exception as e:
-            return f"获取统计信息失败: {str(e)}"
 
 
 # === SECTION: todos (s03) ===
@@ -434,34 +201,6 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     if resp:
         return "".join(b.text for b in resp.content if hasattr(b, "text")) or "(no summary)"
     return "(subagent failed)"
-
-
-# === SECTION: skills (s05) ===
-class SkillLoader:
-    def __init__(self, skills_dir: Path):
-        self.skills = {}
-        if skills_dir.exists():
-            for f in sorted(skills_dir.rglob("SKILL.md")):
-                text = f.read_text()
-                match = re.match(r"^---\n(.*?)\n---\n(.*)", text, re.DOTALL)
-                meta, body = {}, text
-                if match:
-                    for line in match.group(1).strip().splitlines():
-                        if ":" in line:
-                            k, v = line.split(":", 1)
-                            meta[k.strip()] = v.strip()
-                    body = match.group(2).strip()
-                name = meta.get("name", f.parent.name)
-                self.skills[name] = {"meta": meta, "body": body}
-
-    def descriptions(self) -> str:
-        if not self.skills: return "(no skills)"
-        return "\n".join(f"  - {n}: {s['meta'].get('description', '-')}" for n, s in self.skills.items())
-
-    def load(self, name: str) -> str:
-        s = self.skills.get(name)
-        if not s: return f"Error: Unknown skill '{name}'. Available: {', '.join(self.skills.keys())}"
-        return f"<skill name=\"{name}\">\n{s['body']}\n</skill>"
 
 
 # === SECTION: compression (s06) ===
@@ -784,37 +523,33 @@ class TeammateManager:
 
 # === SECTION: global_instances ===
 TODO = TodoManager()
-SKILLS = SkillLoader(SKILLS_DIR)
-SKILL_RETRIEVER = SkillRetrievalManager() if SKILL_RAG_AVAILABLE else None
+SKILL_MANAGER = SkillManager() if SKILL_MANAGER_AVAILABLE else None
 TASK_MGR = TaskManager()
 BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
 
 # === SECTION: system_prompt ===
+if SKILL_MANAGER_AVAILABLE:
+    skill_instructions = f"""
+技能管理工具：
+1. list_skills: 列出所有可用技能
+2. search_skills: 根据查询搜索相关技能（自动去重）
+3. search_skills_by_type: 按技能类型搜索
+4. get_skill_info: 获取特定技能的详细信息
+5. load_skill: 加载技能内容
+6. get_skill_stats: 获取技能统计信息
+
+技能管理器已自动初始化并加载索引，可直接使用搜索功能。
+"""
+else:
+    skill_instructions = "技能管理器不可用：skill_manager 模块导入失败。"
+
 SYSTEM = f"""You are a coding agent at {WORKDIR}. Use tools to solve tasks.
 Prefer task_create/task_update/task_list for multi-step work. Use TodoWrite for short checklists.
 Use task for subagent delegation. Use load_skill for specialized knowledge.
 
-技能检索功能：
-1. 当你不确定使用哪个技能时，可以使用技能检索工具来查找相关技能。
-2. 技能检索工具包括：
-   - load_skills_index: 加载或构建技能索引（在开始搜索前需要先调用）
-   - search_skills: 根据查询搜索相关技能
-   - search_skills_by_type: 按技能类型搜索
-   - get_skill_info: 获取特定技能的详细信息
-   - get_skills_stats: 获取技能统计信息
-3. 使用流程：
-   a. 先调用 load_skills_index 加载技能索引
-   b. 然后使用 search_skills 或 search_skills_by_type 搜索相关技能
-   c. 查看搜索结果，使用 get_skill_info 获取详细信息
-   d. 如果需要使用某个技能，使用 load_skill 工具加载具体技能
-4. 搜索类型：
-   - hybrid: 混合搜索（向量+BM25），推荐使用
-   - semantic: 语义搜索（向量）
-   - keyword: 关键词搜索（BM25）
-
-可用技能: {SKILLS.descriptions()}"""
+{skill_instructions}"""
 
 
 # === SECTION: shutdown_protocol (s10) ===
@@ -842,7 +577,7 @@ TOOL_HANDLERS = {
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
-    "load_skill":       lambda **kw: SKILLS.load(kw["name"]),
+    "load_skill":       lambda **kw: SKILL_MANAGER.load_skill(kw["name"]) if SKILL_MANAGER else "技能管理器不可用",
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
     "check_background": lambda **kw: BG.check(kw.get("task_id")),
@@ -859,20 +594,21 @@ TOOL_HANDLERS = {
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
     "idle":             lambda **kw: "Lead does not idle.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
-    # 技能检索工具
-    "load_skills_index": lambda **kw: SKILL_RETRIEVER.load_or_build_index() if SKILL_RETRIEVER else "技能检索模块不可用",
-    "search_skills": lambda **kw: SKILL_RETRIEVER.search_skills(
+    # 技能管理工具
+    "list_skills":      lambda **kw: SKILL_MANAGER.list_all_skills() if SKILL_MANAGER else "技能管理器不可用",
+    "search_skills": lambda **kw: "\n".join(SKILL_MANAGER.search_skills(
         query=kw["query"],
         top_k=kw.get("top_k", 3),
         search_type=kw.get("search_type", "hybrid")
-    ) if SKILL_RETRIEVER else "技能检索模块不可用",
-    "search_skills_by_type": lambda **kw: SKILL_RETRIEVER.search_by_type(
+    )) if SKILL_MANAGER else "技能管理器不可用",
+    "search_skills_by_type": lambda **kw: "\n".join(SKILL_MANAGER.search_skills_by_type(
         skill_type=kw["skill_type"],
         query=kw.get("query", ""),
         top_k=kw.get("top_k", 5)
-    ) if SKILL_RETRIEVER else "技能检索模块不可用",
-    "get_skill_info": lambda **kw: SKILL_RETRIEVER.get_skill_info(kw["skill_name"]) if SKILL_RETRIEVER else "技能检索模块不可用",
-    "get_skills_stats": lambda **kw: SKILL_RETRIEVER.get_stats() if SKILL_RETRIEVER else "技能检索模块不可用",
+    )) if SKILL_MANAGER else "技能管理器不可用",
+    "get_skill_info": lambda **kw: SKILL_MANAGER.get_skill_info(kw["skill_name"]) if SKILL_MANAGER else "技能管理器不可用",
+    "get_skill_stats": lambda **kw: SKILL_MANAGER.get_stats() if SKILL_MANAGER else "技能管理器不可用",
+    "refresh_skills_index": lambda **kw: SKILL_MANAGER.refresh_index() if SKILL_MANAGER else "技能管理器不可用",
 }
 
 TOOLS = [
@@ -922,26 +658,28 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "claim_task", "description": "Claim a task from the board.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
-    # 技能检索工具
-    {"name": "load_skills_index", "description": "加载或构建技能索引。在开始技能检索前需要先调用此工具。",
+    # 技能管理工具
+    {"name": "list_skills", "description": "列出所有可用技能。",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "search_skills", "description": "搜索与查询相关的技能。",
+    {"name": "search_skills", "description": "搜索与查询相关的技能，自动去重并返回父文档。",
      "input_schema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "搜索查询"},
-         "top_k": {"type": "integer", "description": "返回的结果数量，默认为3"},
+         "top_k": {"type": "integer", "description": "返回的技能数量，默认为3"},
          "search_type": {"type": "string", "enum": ["hybrid", "semantic", "keyword"], "description": "搜索类型：hybrid（混合）、semantic（语义）、keyword（关键词），默认为hybrid"}
      }, "required": ["query"]}},
-    {"name": "search_skills_by_type", "description": "按技能类型搜索技能。",
+    {"name": "search_skills_by_type", "description": "按技能类型搜索。",
      "input_schema": {"type": "object", "properties": {
          "skill_type": {"type": "string", "description": "技能类型"},
          "query": {"type": "string", "description": "可选的搜索查询"},
-         "top_k": {"type": "integer", "description": "返回的结果数量，默认为5"}
+         "top_k": {"type": "integer", "description": "返回的技能数量，默认为5"}
      }, "required": ["skill_type"]}},
     {"name": "get_skill_info", "description": "获取特定技能的详细信息。",
      "input_schema": {"type": "object", "properties": {
          "skill_name": {"type": "string", "description": "技能名称"}
      }, "required": ["skill_name"]}},
-    {"name": "get_skills_stats", "description": "获取技能检索系统的统计信息。",
+    {"name": "get_skill_stats", "description": "获取技能管理器的统计信息。",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "refresh_skills_index", "description": "刷新技能索引（重新加载技能并重建索引）。",
      "input_schema": {"type": "object", "properties": {}}},
 ]
 
