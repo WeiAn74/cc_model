@@ -530,26 +530,9 @@ BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
 
 # === SECTION: system_prompt ===
-if SKILL_MANAGER_AVAILABLE:
-    skill_instructions = f"""
-技能管理工具：
-1. list_skills: 列出所有可用技能
-2. search_skills: 根据查询搜索相关技能（自动去重）
-3. search_skills_by_type: 按技能类型搜索
-4. get_skill_info: 获取特定技能的详细信息
-5. load_skill: 加载技能内容
-6. get_skill_stats: 获取技能统计信息
-
-技能管理器已自动初始化并加载索引，可直接使用搜索功能。
-"""
-else:
-    skill_instructions = "技能管理器不可用：skill_manager 模块导入失败。"
-
 SYSTEM = f"""You are a coding agent at {WORKDIR}. Use tools to solve tasks.
 Prefer task_create/task_update/task_list for multi-step work. Use TodoWrite for short checklists.
-Use task for subagent delegation. Use load_skill for specialized knowledge.
-
-{skill_instructions}"""
+Use task for subagent delegation. Use load_skill for specialized knowledge."""
 
 
 # === SECTION: shutdown_protocol (s10) ===
@@ -577,7 +560,6 @@ TOOL_HANDLERS = {
     "edit_file":        lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"]),
     "TodoWrite":        lambda **kw: TODO.update(kw["items"]),
     "task":             lambda **kw: run_subagent(kw["prompt"], kw.get("agent_type", "Explore")),
-    "load_skill":       lambda **kw: SKILL_MANAGER.load_skill(kw["name"]) if SKILL_MANAGER else "技能管理器不可用",
     "compress":         lambda **kw: "Compressing...",
     "background_run":   lambda **kw: BG.run(kw["command"], kw.get("timeout", 120)),
     "check_background": lambda **kw: BG.check(kw.get("task_id")),
@@ -595,19 +577,10 @@ TOOL_HANDLERS = {
     "idle":             lambda **kw: "Lead does not idle.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
     # 技能管理工具
-    "list_skills":      lambda **kw: SKILL_MANAGER.list_all_skills() if SKILL_MANAGER else "技能管理器不可用",
-    "search_skills": lambda **kw: "\n".join(SKILL_MANAGER.search_skills(
-        query=kw["query"],
-        top_k=kw.get("top_k", 3),
-        search_type=kw.get("search_type", "hybrid")
-    )) if SKILL_MANAGER else "技能管理器不可用",
-    "search_skills_by_type": lambda **kw: "\n".join(SKILL_MANAGER.search_skills_by_type(
-        skill_type=kw["skill_type"],
-        query=kw.get("query", ""),
-        top_k=kw.get("top_k", 5)
-    )) if SKILL_MANAGER else "技能管理器不可用",
-    "get_skill_info": lambda **kw: SKILL_MANAGER.get_skill_info(kw["skill_name"]) if SKILL_MANAGER else "技能管理器不可用",
-    "get_skill_stats": lambda **kw: SKILL_MANAGER.get_stats() if SKILL_MANAGER else "技能管理器不可用",
+    "load_skill":       lambda **kw: SKILL_MANAGER.load_skill(kw["name"]) if SKILL_MANAGER else "技能管理器不可用",
+    "search_skills":    lambda **kw: SKILL_MANAGER.search_skills(query=kw["query"],top_k=kw.get("top_k", 3),search_type=kw.get("search_type", "hybrid")) if SKILL_MANAGER else "技能管理器不可用",
+    "get_skill_info":   lambda **kw: SKILL_MANAGER.get_skill_info(kw["skill_name"]) if SKILL_MANAGER else "技能管理器不可用",
+    "get_skill_stats":  lambda **kw: SKILL_MANAGER.get_stats() if SKILL_MANAGER else "技能管理器不可用",
     "refresh_skills_index": lambda **kw: SKILL_MANAGER.refresh_index() if SKILL_MANAGER else "技能管理器不可用",
 }
 
@@ -624,8 +597,6 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}, "activeForm": {"type": "string"}}, "required": ["content", "status", "activeForm"]}}}, "required": ["items"]}},
     {"name": "task", "description": "Spawn a subagent for isolated exploration or work.",
      "input_schema": {"type": "object", "properties": {"prompt": {"type": "string"}, "agent_type": {"type": "string", "enum": ["Explore", "general-purpose"]}}, "required": ["prompt"]}},
-    {"name": "load_skill", "description": "Load specialized knowledge by name.",
-     "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     {"name": "compress", "description": "Manually compress conversation context.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "background_run", "description": "Run command in background thread.",
@@ -659,20 +630,14 @@ TOOLS = [
     {"name": "claim_task", "description": "Claim a task from the board.",
      "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
     # 技能管理工具
-    {"name": "list_skills", "description": "列出所有可用技能。",
-     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "load_skill", "description": "Load specialized knowledge by name.",
+     "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     {"name": "search_skills", "description": "搜索与查询相关的技能，自动去重并返回父文档。",
      "input_schema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "搜索查询"},
          "top_k": {"type": "integer", "description": "返回的技能数量，默认为3"},
          "search_type": {"type": "string", "enum": ["hybrid", "semantic", "keyword"], "description": "搜索类型：hybrid（混合）、semantic（语义）、keyword（关键词），默认为hybrid"}
      }, "required": ["query"]}},
-    {"name": "search_skills_by_type", "description": "按技能类型搜索。",
-     "input_schema": {"type": "object", "properties": {
-         "skill_type": {"type": "string", "description": "技能类型"},
-         "query": {"type": "string", "description": "可选的搜索查询"},
-         "top_k": {"type": "integer", "description": "返回的技能数量，默认为5"}
-     }, "required": ["skill_type"]}},
     {"name": "get_skill_info", "description": "获取特定技能的详细信息。",
      "input_schema": {"type": "object", "properties": {
          "skill_name": {"type": "string", "description": "技能名称"}

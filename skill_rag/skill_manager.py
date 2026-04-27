@@ -5,7 +5,7 @@
 import logging
 from pathlib import Path
 from typing import List, Dict, Any, Optional
-from .skill_data_preparation import SkillDataPreparation, SkillMetadata
+from .skill_data_preparation import SkillDataPreparation
 from .skill_index_builder import SkillIndexBuilder
 from .skill_retrieval_optimizer import SkillRetrievalOptimizer
 from langchain_core.documents import Document
@@ -86,9 +86,9 @@ class SkillManager:
             logger.error(f"技能索引初始化失败: {e}")
             self.skills_loaded = False
 
-    def search_skills(self, query: str, top_k: int = 3, search_type: str = "hybrid", deduplicate: bool = True) -> List[SkillMetadata]:
+    def search_skills(self, query: str, top_k: int = 3, search_type: str = "hybrid", deduplicate: bool = True) -> str:
         """
-        搜索相关技能，返回技能元数据列表（已去重）
+        搜索相关技能，返回格式化字符串（已去重）
 
         Args:
             query: 搜索查询
@@ -97,15 +97,15 @@ class SkillManager:
             deduplicate: 是否对搜索结果去重
 
         Returns:
-            技能元数据列表（已去重）
+            格式化技能信息字符串
         """
         if not self.available:
-            return []
+            return "技能管理器模块不可用"
 
         if not self.skills_loaded:
             self._initialize_index()
             if not self.skills_loaded:
-                return []
+                return "技能索引未加载。"
 
         try:
             # 根据搜索类型调用不同的检索方法
@@ -117,7 +117,7 @@ class SkillManager:
                 docs = self.retrieval_optimizer.hybrid_search(query, top_k=top_k * 2)
 
             if not docs:
-                return []
+                return f"未找到与 '{query}' 相关的技能。"
 
             # 获取父文档
             parent_docs = self.data_prep.get_parent_documents(docs)
@@ -141,15 +141,33 @@ class SkillManager:
                     if len(skill_metadatas) >= top_k:
                         break
 
-            return skill_metadatas[:top_k]
+            if not skill_metadatas:
+                return f"未找到与 '{query}' 相关的技能。"
+
+            # 格式化为字符串
+            lines = [f"搜索 '{query}' 找到 {len(skill_metadatas)} 个相关技能:\n"]
+            for i, skill in enumerate(skill_metadatas, 1):
+                lines.append(f"--- 技能 {i} ---")
+                lines.append(f"名称: {skill.skill_name}")
+                lines.append(f"类型: {skill.skill_type}")
+                lines.append(f"描述: {skill.description}")
+                if skill.category:
+                    lines.append(f"类别: {skill.category}")
+                if skill.tags:
+                    lines.append(f"标签: {', '.join(skill.tags)}")
+                lines.append(f"复杂度: {skill.complexity}")
+                if skill.keywords:
+                    lines.append(f"关键词: {', '.join(skill.keywords)}")
+
+            return "\n".join(lines)
 
         except Exception as e:
             logger.error(f"技能搜索失败: {e}")
-            return []
+            return f"技能搜索失败: {str(e)}"
 
-    def search_skills_by_type(self, skill_type: str, query: str = "", top_k: int = 5) -> List[SkillMetadata]:
+    def search_skills_by_type(self, skill_type: str, query: str = "", top_k: int = 5) -> str:
         """
-        按技能类型搜索
+        按技能类型搜索，返回格式化字符串
 
         Args:
             skill_type: 技能类型
@@ -157,21 +175,21 @@ class SkillManager:
             top_k: 返回的结果数量
 
         Returns:
-            技能元数据列表
+            格式化技能信息字符串
         """
         if not self.available:
-            return []
+            return "技能管理器模块不可用"
 
         if not self.skills_loaded:
             self._initialize_index()
             if not self.skills_loaded:
-                return []
+                return "技能索引未加载。"
 
         try:
             docs = self.retrieval_optimizer.search_by_type(skill_type, query, top_k)
 
             if not docs:
-                return []
+                return f"未找到类型为 '{skill_type}' 的技能。"
 
             # 获取父文档并去重
             parent_docs = self.data_prep.get_parent_documents(docs)
@@ -195,11 +213,29 @@ class SkillManager:
                     if len(skill_metadatas) >= top_k:
                         break
 
-            return skill_metadatas[:top_k]
+            if not skill_metadatas:
+                return f"未找到类型为 '{skill_type}' 的技能。"
+
+            # 格式化为字符串
+            query_desc = f" (查询: '{query}')" if query else ""
+            lines = [f"找到 {len(skill_metadatas)} 个类型为 '{skill_type}' 的技能{query_desc}:\n"]
+            for i, skill in enumerate(skill_metadatas, 1):
+                lines.append(f"--- 技能 {i} ---")
+                lines.append(f"名称: {skill.skill_name}")
+                lines.append(f"描述: {skill.description}")
+                if skill.category:
+                    lines.append(f"类别: {skill.category}")
+                if skill.tags:
+                    lines.append(f"标签: {', '.join(skill.tags)}")
+                lines.append(f"复杂度: {skill.complexity}")
+                if skill.keywords:
+                    lines.append(f"关键词: {', '.join(skill.keywords)}")
+
+            return "\n".join(lines)
 
         except Exception as e:
             logger.error(f"按类型搜索失败: {e}")
-            return []
+            return f"按类型搜索失败: {str(e)}"
 
     def get_skill_info(self, skill_name: str) -> str:
         """
