@@ -3,10 +3,9 @@
 """
 
 import logging
-import re
 from pathlib import Path
 from typing import List, Dict, Any, Optional
-from .skill_data_preparation import SkillDataPreparation
+from .skill_data_preparation import SkillDataPreparation, SkillMetadata
 from .skill_index_builder import SkillIndexBuilder
 from .skill_retrieval_optimizer import SkillRetrievalOptimizer
 from langchain_core.documents import Document
@@ -38,14 +37,10 @@ class SkillManager:
             self.index_builder = SkillIndexBuilder(index_save_path=index_save_path)
             self.retrieval_optimizer = None
             self.skills_loaded = False
-            self.skills = {}  # 缓存技能内容
             self.available = True
 
             # 在初始化时自动构建或加载索引
             self._initialize_index()
-
-            # 加载技能元数据到缓存
-            self._load_skills_to_cache()
 
         except ImportError as e:
             logger.error(f"skill_rag 模块不可用: {e}")
@@ -91,65 +86,9 @@ class SkillManager:
             logger.error(f"技能索引初始化失败: {e}")
             self.skills_loaded = False
 
-    def _load_skills_to_cache(self):
-        """加载技能内容到缓存"""
-        if not self.available or not self.skills_path.exists():
-            return
-
-        for skill_dir in self.skills_path.iterdir():
-            if skill_dir.is_dir():
-                skill_md_file = skill_dir / "SKILL.md"
-                if skill_md_file.exists():
-                    try:
-                        text = skill_md_file.read_text(encoding='utf-8')
-
-                        # 解析技能元数据
-                        meta, body = self._parse_skill_metadata(text, skill_dir.name)
-
-                        # 存储到缓存
-                        self.skills[skill_dir.name] = {
-                            "meta": meta,
-                            "body": body,
-                            "path": str(skill_md_file)
-                        }
-
-                    except Exception as e:
-                        logger.warning(f"加载技能 {skill_dir.name} 失败: {e}")
-
-        logger.info(f"已缓存 {len(self.skills)} 个技能")
-
-    def _parse_skill_metadata(self, content: str, skill_name: str) -> tuple:
+    def search_skills(self, query: str, top_k: int = 3, search_type: str = "hybrid", deduplicate: bool = True) -> List[SkillMetadata]:
         """
-        解析技能元数据
-
-        Args:
-            content: 技能文件内容
-            skill_name: 技能名称
-
-        Returns:
-            (metadata_dict, body_content)
-        """
-        meta = {}
-        body = content
-
-        # 尝试解析 YAML frontmatter
-        match = re.match(r"^---\n(.*?)\n---\n(.*)", content, re.DOTALL)
-        if match:
-            for line in match.group(1).strip().splitlines():
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    meta[k.strip()] = v.strip()
-            body = match.group(2).strip()
-
-        # 如果没有 name 元数据，使用文件夹名称
-        if "name" not in meta:
-            meta["name"] = skill_name
-
-        return meta, body
-
-    def search_skills(self, query: str, top_k: int = 3, search_type: str = "hybrid", deduplicate: bool = True) -> List[str]:
-        """
-        搜索相关技能，返回父文档列表（已去重）
+        搜索相关技能，返回技能元数据列表（已去重）
 
         Args:
             query: 搜索查询
@@ -158,13 +97,15 @@ class SkillManager:
             deduplicate: 是否对搜索结果去重
 
         Returns:
-            技能名称列表（已去重）
+            技能元数据列表（已去重）
         """
         if not self.available:
-            return ["技能管理器模块不可用"]
+            return []
 
         if not self.skills_loaded:
-            return ["请先初始化技能管理器（调用 _initialize_index）"]
+            self._initialize_index()
+            if not self.skills_loaded:
+                return []
 
         try:
             # 根据搜索类型调用不同的检索方法
@@ -176,35 +117,37 @@ class SkillManager:
                 docs = self.retrieval_optimizer.hybrid_search(query, top_k=top_k * 2)
 
             if not docs:
-                return ["未找到相关技能。"]
+                return []
 
-            # 如果需要去重，获取父文档
-            if deduplicate:
-                parent_docs = self.data_prep.get_parent_documents(docs)
+            # 获取父文档
+            parent_docs = self.data_prep.get_parent_documents(docs)
 
-                # 从父文档提取技能名称
-                skill_names = []
-                for doc in parent_docs:
-                    skill_name = doc.metadata.get("skill_name", "Unknown")
-                    if skill_name not in skill_names:
-                        skill_names.append(skill_name)
+            # 提取技能元数据
+            skill_metadatas = []
+            skill_names_seen = set()
 
-                # 限制返回数量
-                return skill_names[:top_k]
-            else:
-                # 直接返回所有结果的技能名称
-                skill_names = []
-                for doc in docs:
-                    skill_name = doc.metadata.get("skill_name", "Unknown")
-                    if skill_name not in skill_names:
-                        skill_names.append(skill_name)
-                return skill_names[:top_k]
+            for doc in parent_docs:
+                skill_name = doc.metadata.get("skill_name")
+                if not skill_name or skill_name in skill_names_seen:
+                    continue
+
+                # 获取技能元数据
+                skill_metadata = self.data_prep.get_skill_by_name(skill_name)
+                if skill_metadata:
+                    skill_metadatas.append(skill_metadata)
+                    skill_names_seen.add(skill_name)
+
+                    # 达到所需数量则停止
+                    if len(skill_metadatas) >= top_k:
+                        break
+
+            return skill_metadatas[:top_k]
 
         except Exception as e:
             logger.error(f"技能搜索失败: {e}")
-            return [f"技能搜索失败: {str(e)}"]
+            return []
 
-    def search_skills_by_type(self, skill_type: str, query: str = "", top_k: int = 5) -> List[str]:
+    def search_skills_by_type(self, skill_type: str, query: str = "", top_k: int = 5) -> List[SkillMetadata]:
         """
         按技能类型搜索
 
@@ -214,35 +157,49 @@ class SkillManager:
             top_k: 返回的结果数量
 
         Returns:
-            技能名称列表
+            技能元数据列表
         """
         if not self.available:
-            return ["技能管理器模块不可用"]
+            return []
 
         if not self.skills_loaded:
-            return ["请先初始化技能管理器"]
+            self._initialize_index()
+            if not self.skills_loaded:
+                return []
 
         try:
             docs = self.retrieval_optimizer.search_by_type(skill_type, query, top_k)
 
             if not docs:
-                return [f"未找到类型为 '{skill_type}' 的技能。"]
+                return []
 
             # 获取父文档并去重
             parent_docs = self.data_prep.get_parent_documents(docs)
 
-            # 提取技能名称
-            skill_names = []
-            for doc in parent_docs:
-                skill_name = doc.metadata.get("skill_name", "Unknown")
-                if skill_name not in skill_names:
-                    skill_names.append(skill_name)
+            # 提取技能元数据
+            skill_metadatas = []
+            skill_names_seen = set()
 
-            return skill_names[:top_k]
+            for doc in parent_docs:
+                skill_name = doc.metadata.get("skill_name")
+                if not skill_name or skill_name in skill_names_seen:
+                    continue
+
+                # 获取技能元数据
+                skill_metadata = self.data_prep.get_skill_by_name(skill_name)
+                if skill_metadata and skill_metadata.skill_type == skill_type:
+                    skill_metadatas.append(skill_metadata)
+                    skill_names_seen.add(skill_name)
+
+                    # 达到所需数量则停止
+                    if len(skill_metadatas) >= top_k:
+                        break
+
+            return skill_metadatas[:top_k]
 
         except Exception as e:
             logger.error(f"按类型搜索失败: {e}")
-            return [f"按类型搜索失败: {str(e)}"]
+            return []
 
     def get_skill_info(self, skill_name: str) -> str:
         """
@@ -257,26 +214,7 @@ class SkillManager:
         if not self.available:
             return "技能管理器模块不可用"
 
-        # 首先从缓存获取技能
-        if skill_name in self.skills:
-            skill = self.skills[skill_name]
-            meta = skill["meta"]
-
-            info = [
-                f"技能名称: {skill_name}",
-                f"描述: {meta.get('description', '无描述')}",
-                f"类型: {meta.get('type', 'general')}",
-                f"标签: {meta.get('tags', '无标签')}",
-                f"路径: {skill['path']}",
-                "",
-                "技能内容:",
-                "---",
-                skill["body"][:500] + ("..." if len(skill["body"]) > 500 else ""),
-                "---"
-            ]
-            return "\n".join(info)
-
-        # 如果缓存中没有，尝试从数据准备模块获取
+        # 如果数据准备模块已加载，从中获取技能元数据
         if self.skills_loaded:
             try:
                 skill_metadata = self.data_prep.get_skill_by_name(skill_name)
@@ -290,11 +228,39 @@ class SkillManager:
                         f"复杂度: {skill_metadata.complexity}",
                         f"作者: {skill_metadata.author if skill_metadata.author else '未知'}",
                         f"版本: {skill_metadata.version}",
-                        f"依赖项: {', '.join(skill_metadata.dependencies) if skill_metadata.dependencies else '无'}"
+                        f"依赖项: {', '.join(skill_metadata.dependencies) if skill_metadata.dependencies else '无'}",
+                        f"关键词: {', '.join(skill_metadata.keywords) if skill_metadata.keywords else '无'}"
                     ]
                     return "\n".join(info)
             except Exception as e:
                 logger.error(f"从数据模块获取技能信息失败: {e}")
+
+        # 尝试从文件加载
+        skill_path = self.skills_path / skill_name / "SKILL.md"
+        if skill_path.exists():
+            try:
+                content = skill_path.read_text(encoding='utf-8')
+                # 使用SkillDataPreparation的解析方法
+                from .skill_data_preparation import SkillDataPreparation
+                data_prep_temp = SkillDataPreparation()
+                metadata = data_prep_temp._extract_metadata_from_markdown(content, skill_name)
+
+                if metadata:
+                    info = [
+                        f"技能名称: {metadata.skill_name}",
+                        f"技能类型: {metadata.skill_type}",
+                        f"描述: {metadata.description}",
+                        f"类别: {metadata.category}",
+                        f"标签: {', '.join(metadata.tags) if metadata.tags else '无'}",
+                        f"复杂度: {metadata.complexity}",
+                        f"作者: {metadata.author if metadata.author else '未知'}",
+                        f"版本: {metadata.version}",
+                        f"依赖项: {', '.join(metadata.dependencies) if metadata.dependencies else '无'}",
+                        f"关键词: {', '.join(metadata.keywords) if metadata.keywords else '无'}"
+                    ]
+                    return "\n".join(info)
+            except Exception as e:
+                logger.error(f"从文件解析技能元数据失败: {e}")
 
         return f"未找到技能 '{skill_name}'。"
 
@@ -311,26 +277,20 @@ class SkillManager:
         if not self.available:
             return "技能管理器模块不可用"
 
-        # 从缓存获取技能
-        if skill_name in self.skills:
-            skill = self.skills[skill_name]
-            return f"<skill name=\"{skill_name}\">\n{skill['body']}\n</skill>"
-
-        # 尝试从文件加载
-        skill_path = self.skills_path / skill_name / "SKILL.md"
-        if skill_path.exists():
-            try:
-                content = skill_path.read_text(encoding='utf-8')
-                # 添加到缓存
-                meta, body = self._parse_skill_metadata(content, skill_name)
-                self.skills[skill_name] = {
-                    "meta": meta,
-                    "body": body,
-                    "path": str(skill_path)
-                }
-                return f"<skill name=\"{skill_name}\">\n{body}\n</skill>"
-            except Exception as e:
-                return f"加载技能 '{skill_name}' 失败: {str(e)}"
+        # 使用SkillDataPreparation的get_skill_content方法
+        if self.skills_loaded:
+            skill_content = self.data_prep.get_skill_content(skill_name)
+            if skill_content:
+                return f"<skill name=\"{skill_name}\">\n{skill_content}\n</skill>"
+        else:
+            # 如果数据准备模块未加载，尝试直接从文件读取
+            skill_path = self.skills_path / skill_name / "SKILL.md"
+            if skill_path.exists():
+                try:
+                    content = skill_path.read_text(encoding='utf-8')
+                    return f"<skill name=\"{skill_name}\">\n{content}\n</skill>"
+                except Exception as e:
+                    return f"加载技能 '{skill_name}' 失败: {str(e)}"
 
         # 搜索相似的技能
         similar_skills = self._find_similar_skills(skill_name)
@@ -341,14 +301,21 @@ class SkillManager:
 
     def _find_similar_skills(self, skill_name: str) -> List[str]:
         """查找相似的技能名称"""
-        if not self.skills:
+        # 获取技能名称列表
+        skill_names = []
+        if self.skills_loaded:
+            skill_names = [skill.skill_name for skill in self.data_prep.skills]
+        else:
+            skill_names = self.data_prep.discover_skills()
+
+        if not skill_names:
             return []
 
         # 简单的相似性匹配
         similar = []
         skill_name_lower = skill_name.lower()
 
-        for name in self.skills.keys():
+        for name in skill_names:
             if skill_name_lower in name.lower() or name.lower() in skill_name_lower:
                 similar.append(name)
 
@@ -361,17 +328,31 @@ class SkillManager:
         Returns:
             技能列表字符串
         """
-        if not self.skills:
-            return "没有找到可用的技能。"
+        if not self.available:
+            return "技能管理器模块不可用"
 
-        lines = ["可用的技能:"]
-        for i, (name, skill) in enumerate(self.skills.items(), 1):
-            meta = skill["meta"]
-            description = meta.get('description', '无描述')
-            skill_type = meta.get('type', 'general')
-            lines.append(f"{i}. {name} ({skill_type}): {description}")
+        # 使用SkillDataPreparation的skills列表
+        if self.skills_loaded:
+            skills_list = self.data_prep.skills
+            if not skills_list:
+                return "没有找到可用的技能。"
 
-        return "\n".join(lines)
+            lines = ["可用的技能:"]
+            for i, skill in enumerate(skills_list, 1):
+                lines.append(f"{i}. {skill.skill_name} ({skill.skill_type}): {skill.description}")
+
+            return "\n".join(lines)
+        else:
+            # 如果未加载，尝试直接从文件系统获取
+            skill_names = self.data_prep.discover_skills()
+            if not skill_names:
+                return "没有找到可用的技能。"
+
+            lines = ["可用的技能（元数据未加载）:"]
+            for i, skill_name in enumerate(skill_names, 1):
+                lines.append(f"{i}. {skill_name}")
+
+            return "\n".join(lines)
 
     def get_stats(self) -> str:
         """
@@ -387,7 +368,13 @@ class SkillManager:
             stats_lines = ["=== 技能管理器统计 ==="]
 
             # 基本统计
-            stats_lines.append(f"技能缓存数量: {len(self.skills)}")
+            skill_count = 0
+            if self.skills_loaded:
+                skill_count = len(self.data_prep.skills)
+            else:
+                skill_count = len(self.data_prep.discover_skills())
+
+            stats_lines.append(f"技能数量: {skill_count}")
             stats_lines.append(f"索引加载状态: {'已加载' if self.skills_loaded else '未加载'}")
 
             # 如果索引已加载，获取更多统计信息
@@ -433,8 +420,7 @@ class SkillManager:
                 chunks=chunks
             )
 
-            # 重新加载技能缓存
-            self._load_skills_to_cache()
+            self.skills_loaded = True
 
             # 获取统计信息
             data_stats = self.data_prep.get_statistics()

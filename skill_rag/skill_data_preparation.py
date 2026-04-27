@@ -641,21 +641,32 @@ class SkillDataPreparation:
 
         return stats
 
-    def export_metadata(self, output_path: str):
+    def get_skill_content(self, skill_name: str) -> Optional[str]:
         """
-        导出元数据到JSON文件
+        根据技能名称获取完整的技能内容
 
         Args:
-            output_path: 输出文件路径
+            skill_name: 技能名称
+
+        Returns:
+            技能内容字符串，如果未找到则返回None
         """
-        if not self.skills:
-            self.load_skills()
-
-        metadata_list = []
+        # 先尝试从缓存中查找
         for skill in self.skills:
-            metadata_list.append(skill.to_dict())
+            if skill.skill_name == skill_name:
+                # 从原始文件读取内容
+                skill_path = self.skills_path / skill_name
+                skill_content = self._get_skill_full_content(skill_path)
+                return skill_content
 
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(metadata_list, f, ensure_ascii=False, indent=2)
+        # 如果缓存中没有，尝试直接从文件读取
+        skill_path = self.skills_path / skill_name / "SKILL.md"
+        if skill_path.exists():
+            try:
+                content = skill_path.read_text(encoding='utf-8')
+                return content
+            except Exception as e:
+                logger.error(f"读取技能文件失败: {skill_path} - {e}")
+                return None
 
-        logger.info(f"技能元数据已导出到: {output_path}")
+        return None
