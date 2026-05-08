@@ -78,7 +78,7 @@ VALID_MSG_TYPES = {"message", "broadcast", "shutdown_request",
                    "shutdown_response", "plan_approval_response"}
 
 
-# === SECTION: base_tools ===
+# === base_tools ===
 def safe_path(p: str) -> Path:
     path = (WORKDIR / p).resolve()
     if not path.is_relative_to(WORKDIR):
@@ -127,7 +127,7 @@ def run_edit(path: str, old_text: str, new_text: str) -> str:
         return f"Error: {e}"
 
 
-# === SECTION: todos (s03) ===
+# === Todos ===
 class TodoManager:
     def __init__(self):
         self.items = []
@@ -164,7 +164,7 @@ class TodoManager:
         return any(item.get("status") != "completed" for item in self.items)
 
 
-# === SECTION: subagent (s04) ===
+# === Subagent ===
 def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     sub_tools = [
         {"name": "bash", "description": "Run command.",
@@ -203,7 +203,7 @@ def run_subagent(prompt: str, agent_type: str = "Explore") -> str:
     return "(subagent failed)"
 
 
-# === SECTION: compression (s06) ===
+# === Compression ===
 def estimate_tokens(messages: list) -> int:
     return len(json.dumps(messages, default=str)) // 4
 
@@ -238,7 +238,7 @@ def auto_compact(messages: list) -> list:
     ]
 
 
-# === SECTION: file_tasks (s07) ===
+# === File Tasks ===
 class TaskManager:
     def __init__(self):
         TASKS_DIR.mkdir(exist_ok=True)
@@ -266,23 +266,24 @@ class TaskManager:
 
     def update(self, tid: int, status: str = None,
                add_blocked_by: list = None, remove_blocked_by: list = None) -> str:
-        task = self._load(tid)
-        if status:
-            task["status"] = status
-            if status == "completed":
-                for f in TASKS_DIR.glob("task_*.json"):
-                    t = json.loads(f.read_text())
-                    if tid in t.get("blockedBy", []):
-                        t["blockedBy"].remove(tid)
-                        self._save(t)
-            if status == "deleted":
-                (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
-                return f"Task {tid} deleted"
-        if add_blocked_by:
-            task["blockedBy"] = list(set(task["blockedBy"] + add_blocked_by))
-        if remove_blocked_by:
-            task["blockedBy"] = [x for x in task["blockedBy"] if x not in remove_blocked_by]
-        self._save(task)
+        with _claim_lock:
+            task = self._load(tid)
+            if status:
+                task["status"] = status
+                if status == "completed":
+                    for f in TASKS_DIR.glob("task_*.json"):
+                        t = json.loads(f.read_text())
+                        if tid in t.get("blockedBy", []):
+                            t["blockedBy"].remove(tid)
+                            self._save(t)
+                if status == "deleted":
+                    (TASKS_DIR / f"task_{tid}.json").unlink(missing_ok=True)
+                    return f"Task {tid} deleted"
+            if add_blocked_by:
+                task["blockedBy"] = list(set(task["blockedBy"] + add_blocked_by))
+            if remove_blocked_by:
+                task["blockedBy"] = [x for x in task["blockedBy"] if x not in remove_blocked_by]
+            self._save(task)
         return json.dumps(task, indent=2)
 
     def list_all(self) -> str:
@@ -297,14 +298,21 @@ class TaskManager:
         return "\n".join(lines)
 
     def claim(self, tid: int, owner: str) -> str:
-        task = self._load(tid)
-        task["owner"] = owner
-        task["status"] = "in_progress"
-        self._save(task)
+        with _claim_lock:
+            task = self._load(tid)
+            if task.get("owner"):
+                return f"Error: Task {tid} has already been claimed by {task['owner']}"
+            if task.get("status") != "pending":
+                return f"Error: Task {tid} cannot be claimed (status: {task['status']})"
+            if task.get("blockedBy"):
+                return f"Error: Task {tid} is blocked by {task['blockedBy']}"
+            task["owner"] = owner
+            task["status"] = "in_progress"
+            self._save(task)
         return f"Claimed task #{tid} for {owner}"
 
 
-# === SECTION: background (s08) ===
+# === Background ===
 class BackgroundManager:
     def __init__(self):
         self.tasks = {}
@@ -340,7 +348,7 @@ class BackgroundManager:
         return notifs
 
 
-# === SECTION: messaging (s09) ===
+# === Messaging ===
 class MessageBus:
     def __init__(self):
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
@@ -370,12 +378,34 @@ class MessageBus:
         return f"Broadcast to {count} teammates"
 
 
-# === SECTION: shutdown + plan tracking (s10) ===
+# === Shutdown and Plan Approval Protocol ===
 shutdown_requests = {}
 plan_requests = {}
+_tracker_lock = threading.Lock()
+_claim_lock = threading.Lock()
+
+def handle_shutdown_request(teammate: str) -> str:
+    req_id = str(uuid.uuid4())[:8]
+    with _tracker_lock:
+        shutdown_requests[req_id] = {"target": teammate, "status": "pending"}
+    BUS.send("lead", teammate, "Please shut down.", "shutdown_request", {"request_id": req_id})
+    return f"Shutdown request {req_id} sent to '{teammate}'"
+
+def _check_shutdown_status(request_id: str) -> str:
+    with _tracker_lock:
+        return json.dumps(shutdown_requests.get(request_id, {"error": "not found"}))
+    
+def handle_plan_review(request_id: str, approve: bool, feedback: str = "") -> str:
+    with _tracker_lock:
+        req = plan_requests.get(request_id)
+        if not req: return f"Error: Unknown plan request_id '{request_id}'"
+        req["status"] = "approved" if approve else "rejected"
+    BUS.send("lead", req["from"], feedback, "plan_approval_response",
+             {"request_id": request_id, "approve": approve, "feedback": feedback})
+    return f"Plan {req['status']} for '{req['from']}'"
 
 
-# === SECTION: team (s09/s11) ===
+# === Teammate ===
 class TeammateManager:
     def __init__(self, bus: MessageBus, task_mgr: TaskManager):
         TEAM_DIR.mkdir(exist_ok=True)
@@ -423,15 +453,7 @@ class TeammateManager:
         sys_prompt = (f"You are '{name}', role: {role}, team: {team_name}, at {WORKDIR}. "
                       f"Use idle when done with current work. You may auto-claim tasks.")
         messages = [{"role": "user", "content": prompt}]
-        tools = [
-            {"name": "bash", "description": "Run command.", "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
-            {"name": "read_file", "description": "Read file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
-            {"name": "write_file", "description": "Write file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
-            {"name": "edit_file", "description": "Edit file.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
-            {"name": "send_message", "description": "Send message.", "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "content": {"type": "string"}}, "required": ["to", "content"]}},
-            {"name": "idle", "description": "Signal no more work.", "input_schema": {"type": "object", "properties": {}}},
-            {"name": "claim_task", "description": "Claim task by ID.", "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
-        ]
+        tools = self._teammate_tools()
         while True:
             # -- WORK PHASE --
             for _ in range(50):
@@ -453,24 +475,20 @@ class TeammateManager:
                     break
                 results = []
                 idle_requested = False
+                shutdown_approved = False
                 for block in response.content:
                     if block.type == "tool_use":
                         if block.name == "idle":
                             idle_requested = True
-                            output = "Entering idle phase."
-                        elif block.name == "claim_task":
-                            output = self.task_mgr.claim(block.input["task_id"], name)
-                        elif block.name == "send_message":
-                            output = self.bus.send(name, block.input["to"], block.input["content"])
-                        else:
-                            dispatch = {"bash": lambda **kw: run_bash(kw["command"]),
-                                        "read_file": lambda **kw: run_read(kw["path"]),
-                                        "write_file": lambda **kw: run_write(kw["path"], kw["content"]),
-                                        "edit_file": lambda **kw: run_edit(kw["path"], kw["old_text"], kw["new_text"])}
-                            output = dispatch.get(block.name, lambda **kw: "Unknown")(**block.input)
+                        output = self._exec(name, block.name, block.input)
+                        if block.name == "shutdown_response" and block.input.get("approve"):
+                            shutdown_approved = True
                         print(f"  [{name}] {block.name}: {str(output)[:120]}")
                         results.append({"type": "tool_result", "tool_use_id": block.id, "content": str(output)})
                 messages.append({"role": "user", "content": results})
+                if shutdown_approved:
+                    self._set_status(name, "shutdown")
+                    return
                 if idle_requested:
                     break
             # -- IDLE PHASE: poll for messages and unclaimed tasks --
@@ -510,6 +528,65 @@ class TeammateManager:
                 return
             self._set_status(name, "working")
 
+    def _teammate_tools(self) -> list:
+        return [
+            {"name": "bash", "description": "Run command.",
+             "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
+            {"name": "read_file", "description": "Read file.",
+             "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
+            {"name": "write_file", "description": "Write file.",
+             "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
+            {"name": "edit_file", "description": "Edit file.",
+             "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}},
+            {"name": "send_message", "description": "Send message to a teammate.",
+             "input_schema": {"type": "object", "properties": {"to": {"type": "string"}, "content": {"type": "string"}}, "required": ["to", "content"]}},
+            {"name": "read_inbox", "description": "Read and drain your inbox.",
+             "input_schema": {"type": "object", "properties": {}}},
+            {"name": "idle", "description": "Signal no more work.",
+             "input_schema": {"type": "object", "properties": {}}},
+            {"name": "claim_task", "description": "Claim task by ID.",
+             "input_schema": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]}},
+            {"name": "shutdown_response", "description": "Respond to a shutdown request. Approve to shut down, reject to keep working.",
+             "input_schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "approve": {"type": "boolean"}, "reason": {"type": "string"}}, "required": ["request_id", "approve"]}},
+            {"name": "plan_approval", "description": "Submit a plan for lead approval before major work.",
+             "input_schema": {"type": "object", "properties": {"plan": {"type": "string"}}, "required": ["plan"]}},
+        ]
+
+    def _exec(self, sender: str, tool_name: str, args: dict) -> str:
+        if tool_name == "bash":
+            return run_bash(args["command"])
+        if tool_name == "read_file":
+            return run_read(args["path"])
+        if tool_name == "write_file":
+            return run_write(args["path"], args["content"])
+        if tool_name == "edit_file":
+            return run_edit(args["path"], args["old_text"], args["new_text"])
+        if tool_name == "send_message":
+            return self.bus.send(sender, args["to"], args["content"])
+        if tool_name == "read_inbox":
+            return json.dumps(self.bus.read_inbox(sender), indent=2)
+        if tool_name == "idle":
+            return "Entering idle phase."
+        if tool_name == "claim_task":
+            return self.task_mgr.claim(args["task_id"], sender)
+        if tool_name == "shutdown_response":
+            req_id = args["request_id"]
+            approve = args["approve"]
+            with _tracker_lock:
+                shutdown_requests[req_id] = {"target": sender, "status": "approved" if approve else "rejected"}
+            self.bus.send(sender, "lead", args.get("reason", ""), "shutdown_response",
+                         {"request_id": req_id, "approve": approve})
+            return f"Shutdown {'approved' if approve else 'rejected'}"
+        if tool_name == "plan_approval":
+            plan_text = args.get("plan", "")
+            req_id = str(uuid.uuid4())[:8]
+            with _tracker_lock:
+                plan_requests[req_id] = {"from": sender, "plan": plan_text, "status": "pending"}
+            self.bus.send(sender, "lead", plan_text, "plan_approval_response",
+                         {"request_id": req_id, "plan": plan_text})
+            return f"Plan submitted (request_id={req_id}). Waiting for lead approval."
+        return f"Unknown tool: {tool_name}"
+
     def list_all(self) -> str:
         if not self.config["members"]: return "No teammates."
         lines = [f"Team: {self.config['team_name']}"]
@@ -521,7 +598,7 @@ class TeammateManager:
         return [m["name"] for m in self.config["members"]]
 
 
-# === SECTION: global_instances ===
+# === Global Instances ===
 TODO = TodoManager()
 SKILL_MANAGER = SkillManager() if SKILL_MANAGER_AVAILABLE else None
 TASK_MGR = TaskManager()
@@ -529,30 +606,13 @@ BG = BackgroundManager()
 BUS = MessageBus()
 TEAM = TeammateManager(BUS, TASK_MGR)
 
-# === SECTION: system_prompt ===
+# === System Prompt ===
 SYSTEM = f"""You are a coding agent at {WORKDIR}. Use tools to solve tasks.
 Prefer task_create/task_update/task_list for multi-step work. Use TodoWrite for short checklists.
 Use task for subagent delegation. Use load_skill for specialized knowledge."""
 
 
-# === SECTION: shutdown_protocol (s10) ===
-def handle_shutdown_request(teammate: str) -> str:
-    req_id = str(uuid.uuid4())[:8]
-    shutdown_requests[req_id] = {"target": teammate, "status": "pending"}
-    BUS.send("lead", teammate, "Please shut down.", "shutdown_request", {"request_id": req_id})
-    return f"Shutdown request {req_id} sent to '{teammate}'"
-
-# === SECTION: plan_approval (s10) ===
-def handle_plan_review(request_id: str, approve: bool, feedback: str = "") -> str:
-    req = plan_requests.get(request_id)
-    if not req: return f"Error: Unknown plan request_id '{request_id}'"
-    req["status"] = "approved" if approve else "rejected"
-    BUS.send("lead", req["from"], feedback, "plan_approval_response",
-             {"request_id": request_id, "approve": approve, "feedback": feedback})
-    return f"Plan {req['status']} for '{req['from']}'"
-
-
-# === SECTION: tool_dispatch (s02) ===
+# === Tool Dispatch ===
 TOOL_HANDLERS = {
     "bash":             lambda **kw: run_bash(kw["command"]),
     "read_file":        lambda **kw: run_read(kw["path"], kw.get("limit")),
@@ -573,6 +633,7 @@ TOOL_HANDLERS = {
     "read_inbox":       lambda **kw: json.dumps(BUS.read_inbox("lead"), indent=2),
     "broadcast":        lambda **kw: BUS.broadcast("lead", kw["content"], TEAM.member_names()),
     "shutdown_request": lambda **kw: handle_shutdown_request(kw["teammate"]),
+    "shutdown_response": lambda **kw: _check_shutdown_status(kw.get("request_id", "")),
     "plan_approval":    lambda **kw: handle_plan_review(kw["request_id"], kw["approve"], kw.get("feedback", "")),
     "idle":             lambda **kw: "Lead does not idle.",
     "claim_task":       lambda **kw: TASK_MGR.claim(kw["task_id"], "lead"),
@@ -623,6 +684,8 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"content": {"type": "string"}}, "required": ["content"]}},
     {"name": "shutdown_request", "description": "Request a teammate to shut down.",
      "input_schema": {"type": "object", "properties": {"teammate": {"type": "string"}}, "required": ["teammate"]}},
+    {"name": "shutdown_response", "description": "Check the status of a shutdown request by request_id.",
+     "input_schema": {"type": "object", "properties": {"request_id": {"type": "string"}}, "required": ["request_id"]}},
     {"name": "plan_approval", "description": "Approve or reject a teammate's plan.",
      "input_schema": {"type": "object", "properties": {"request_id": {"type": "string"}, "approve": {"type": "boolean"}, "feedback": {"type": "string"}}, "required": ["request_id", "approve"]}},
     {"name": "idle", "description": "Enter idle state.",
@@ -649,7 +712,7 @@ TOOLS = [
 ]
 
 
-# === SECTION: agent_loop ===
+# === Agent Loop ===
 def agent_loop(messages: list):
     rounds_without_todo = 0
     while True:
@@ -705,7 +768,7 @@ def agent_loop(messages: list):
             return
 
 
-# === SECTION: repl ===
+# === repl ===
 if __name__ == "__main__":
     history = []
     while True:
